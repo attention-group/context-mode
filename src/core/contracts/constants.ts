@@ -60,10 +60,15 @@ export const REPLACE_CHUNK_BYTES = 48; // D-M7-SV-3: was 256; two whole chunks f
 // its own sentence, "Call" comes right before the call, and the ordered read is a note in brackets after it,
 // ([""] in order): the same call with queries:[""]. The line ends on the call, not on a fragment, and it is 2 B
 // shorter than the D-1454-CUT-CUE-1 line: the stub size stays the same or gets smaller.
+// D-1553-LONG-INTENT-1 (#1553): an intent over ECHO_MAX_BYTES is not echoed (D-NO-LOSSY-CUT-2, as the search.mjs twin):
+// the call is the ordered read, queries:[""] (with the asked words when there are some). The more line the selection is
+// budgeted against names such an intent as "...", so an echoed intent took the whole budget and left no output line.
 export function REPLACE_HANDLE_LINE(intent: string, handle: string, bytes: number, prefix = "", asked = ""): string {
-  const queries = asked === "" ? [intent] : [intent, asked];
+  const named = Buffer.byteLength(intent, "utf8") > ECHO_MAX_BYTES ? [] : [intent];
+  const queries = asked === "" ? named : [...named, asked];
   const source = JSON.stringify(handle);
-  return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + queries.map((q) => JSON.stringify(q)).join(",") + "], source:" + source + "}) ([\"\"] in order)";
+  const list = queries.length === 0 ? '""' : queries.map((q) => JSON.stringify(q)).join(",");
+  return "Cut, " + bytes + " B. Call " + prefix + "ctx_search({queries:[" + list + "], source:" + source + "})" + (queries.length === 0 ? " (in order)" : " ([\"\"] in order)");
 }
 // D-1480-STUB-READ-1 (#1480, ADR-0027 FR2 and line 83): the handle line of a whole Read (RANGE_READ_TOOLS; a ranged Read
 // passes whole). It says the file is stored whole and names the ordered read as the one call: queries:[""] gives the
@@ -590,7 +595,8 @@ export const STATS_WAYS = Object.freeze([
 ] as const);
 export const STATS_INDEX_TOOLS: readonly string[] = Object.freeze(["ctx_index", "ctx_search"]);
 // D-STATS-FIX-1 (11): the funnel link carries UTM; the repo line reads ISSUE_REPO_SLUG (one place for the org move).
-export const STATS_FOOTER_URL = "https://contextmode.ai/?utm_source=ctx_stats&utm_medium=stats&utm_content=footer";
+// D-OSS-GW-LINK-1: the link opens the plugin page (/engine), not the site root, and fits the 80-column report.
+export const STATS_FOOTER_URL = "https://contextmode.ai/engine?utm_source=ctx_stats&utm_medium=stats";
 
 // ctx_purge (impl/06 §6)
 export const PURGE_SCOPES = Object.freeze(["session", "source", "project"] as const);
@@ -885,6 +891,8 @@ export const KIRO_TRIGGER_FIELD = "trigger";
 export const KIRO_TOOL_MATCHERS: readonly (readonly [matcher: string, tag: string])[] = Object.freeze([["@mcp", "mcp"], ["shell", "shell"]] as const);
 export const KIRO_ACTION_FIELD = "action";
 export const HOOK_COMMAND_FIELD = "command";
+// D-1555-EXEC-FORM-1 (#1555): Claude Code exec form, "command" is the executable and "args" the argument vector (no shell).
+export const HOOK_ARGS_FIELD = "args";
 export const HOOK_GROUP_HOOKS_FIELD = "hooks"; // nested shape: {matcher, hooks:[{command, timeout}]}
 export const HOOK_COMMAND_SEP = " "; // hook command: node <dir>/hook.mjs --agent <id>
 export const SHELL_QUOTE = '"'; // claude-code quotes "${CLAUDE_PLUGIN_ROOT}/hook.mjs"

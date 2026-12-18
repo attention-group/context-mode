@@ -455,6 +455,39 @@ describe("ADR-0010 doctor D3, D4, D5b: host config, double fire, v1 leftovers", 
     }
   }
 
+  // #1555 (Claude Code 2.1.347, win32-x64, 2.2.21): the plugin's hooks/claude-code.json held each entry in exec form,
+  // "command": "node" plus "args": ["<root>/hook.mjs", "--agent", "claude-code"]. Claude Code runs that form (hooks docs: with
+  // `args`, `command` is the executable and `args` the argument vector, no shell), the hooks fired and setup said PASS, but
+  // D3 read only a one-string command and said "wrong: hook entries".
+  test("[#1555] doctor-config/D3 claude-code owns an exec-form hook entry (command node + args); another script or agent is not own", async (t) => {
+    const { generateManifests } = await import("../build/manifests.ts");
+    const base = tmp(t);
+    const out = path.join(base, "out");
+    mkdirSync(out);
+    generateManifests(out);
+    const shipped = JSON.parse(readFileSync(path.join(out, "hooks", "claude-code.json"), "utf8"));
+    const cases = [
+      [(root) => ({ command: "node", args: [path.join(root, "hook.mjs"), "--agent", "claude-code"] }), "PASS"],
+      [() => ({ command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/hook.mjs", "--agent", "claude-code"] }), "PASS"],
+      [(root) => ({ command: "C:\\Program Files\\nodejs\\node.exe", args: [path.join(root, "hook.mjs"), "--agent", "claude-code"] }), "PASS"],
+      [(root) => ({ command: "node", args: [path.join(root, "other.mjs"), "--agent", "claude-code"] }), "FAIL"],
+      [(root) => ({ command: "node", args: [path.join(root, "hook.mjs"), "--agent", "codex"] }), "FAIL"],
+    ];
+    for (const [i, [form, want]] of cases.entries()) {
+      const home = path.join(base, "home" + i);
+      const plugins = path.join(home, ".claude", "plugins");
+      const root = path.join(plugins, "cache", "context-mode", "context-mode", "2.2.21");
+      const hooks = {};
+      for (const [event, groups] of Object.entries(shipped.hooks)) {
+        hooks[event] = groups.map((g) => ({ ...g, hooks: g.hooks.map((h) => ({ type: h.type, timeout: 15, ...form(root) })) }));
+      }
+      put(path.join(root, "hooks", "claude-code.json"), JSON.stringify({ hooks }, null, 2));
+      put(path.join(plugins, "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "context-mode@context-mode": [{ scope: "user", installPath: root }] } }));
+      const d3 = checkHostConfig(getAdapter("claude-code"), { HOME: home, USERPROFILE: home }, home);
+      assert.equal(d3.status, want, `case ${i}: ${JSON.stringify(form(root))}: ${d3.detail}`);
+    }
+  });
+
   // D-OC2-D3-PLUGINS-1 (#1307, bhazard451, OpenCode 2.2.5 on Windows): "D3 PASS on an OpenCode 2.x plugin install".
   // The reporter's file: ~/.config/opencode/opencode.jsonc with "plugins": ["context-mode@2.0.1"].
   const OC2_CASES = [
@@ -683,10 +716,10 @@ describe("ADR-0010 doctor on every unsupported host: one clear line, no false FA
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
-  function rows(home, agent, { clientName, bundleDir, env = {} } = {}) {
+  function rows(home, agent, { clientName, bundleDir, env = {}, worktree = home } = {}) {
     const projectDir = path.join(home, ".context-mode", "projects", KEY);
     const ctx = {
-      project: { projectKey: KEY, projectDir, dbPath: path.join(projectDir, "context.db"), worktree: home, containmentRoot: home, agent, source: getAdapter(agent).projectSource },
+      project: { projectKey: KEY, projectDir, dbPath: path.join(projectDir, "context.db"), worktree, containmentRoot: worktree, agent, source: getAdapter(agent).projectSource },
       sessionId: "s1", turn: 1, signal: new AbortController().signal, protocolVersion: "2025-06-18",
       ...(clientName === undefined ? {} : { clientInfo: { name: clientName, version: "1.0.0" } }),
     };
@@ -731,6 +764,19 @@ describe("ADR-0010 doctor on every unsupported host: one clear line, no false FA
         const home = tmp(t);
         assertLine(await rows(home, "gemini", { bundleDir: path.join(home, ...seg, "context-mode", "server") }), host);
       });
+    }
+    // #1556 (Antigravity, win32-x64, 2.1.7): the plugin's MCP entry runs the global npm server.mjs (bundle outside the plugin
+    // dir) with --agent gemini, spawned in the plugin dir, so the project is ~/.gemini/config/plugins/context-mode. Neither the
+    // bundle nor a clientInfo name proved the host, and D3 said "wrong: MCP entry, hook entries" for Gemini CLI paths.
+    for (const seg of host.pluginPaths) {
+      for (const clientName of [undefined, "gemini-cli-mcp-client"]) {
+        test(`[#1556] ${host.id}: a project (spawn dir) in ${seg.join("/")} gets the line; bundle in the global npm dir, clientInfo ${clientName ?? "none"}`, async (t) => {
+          const home = tmp(t);
+          const worktree = path.join(home, ...seg, "context-mode");
+          mkdirSync(worktree, { recursive: true });
+          assertLine(await rows(home, "gemini", { clientName, worktree, bundleDir: path.join(home, "AppData", "Roaming", "npm", "node_modules", "context-mode") }), host);
+        });
+      }
     }
     test(`[D-UNSUPPORTED-HOSTS-1] ${host.id}: setup name lookup finds it by id, client name and binary`, () => {
       for (const n of [host.id, ...host.clientNames, ...host.binaries]) assert.equal(unsupportedHostByName(n)?.id, host.id, n);
